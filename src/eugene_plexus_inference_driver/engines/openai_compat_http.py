@@ -552,9 +552,9 @@ class OpenAiCompatibleHttpEngine:
                 key="imageLoras",
                 label="LoRAs on every image",
                 description=(
-                    "The LoRAs added to every image, in order, each written as its weight "
-                    "and the file (`0.8 /models/ink.safetensors`); the agent sets them from "
-                    "the model's settings profile."
+                    "The LoRAs added to every image, in order. Each is its weight and the "
+                    "file (`0.8 /models/ink.safetensors`); the agent sets them from the "
+                    "model's settings profile."
                 ),
                 category="adapter",
                 valueType=ConfigValueType.string_list,
