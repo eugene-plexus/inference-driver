@@ -130,6 +130,27 @@ async def _single_model(engine: Any) -> list[DriverModel]:
     model_id = getattr(engine, "model_id", None) or getattr(engine, "_model_id", None)
     if not model_id:
         return []
+    if getattr(engine, "image_model", False) is True:
+        # Row 67a: stable-diffusion.cpp makes images and nothing else, which the
+        # agent said (`imageModel`); probing it for chat or embeddings would ask
+        # a question whose answer is already known.
+        from ..engines._compat_media import SD_CPP_IMAGE_CAPABILITIES
+
+        return [
+            DriverModel(
+                id=model_id,
+                surfaces=["image"],
+                capabilities=Capabilities(
+                    streaming=False,
+                    toolCalling=False,
+                    imageInput=False,
+                    audioInput=False,
+                    fileInput=False,
+                    audioOutput=False,
+                    image=SD_CPP_IMAGE_CAPABILITIES,
+                ),
+            )
+        ]
     # The gateway reconfirms locality/settings within four seconds before
     # waking a stopped runtime. Optional backend probes must not serialize
     # their timeouts or let an embedding probe use the generation deadline.

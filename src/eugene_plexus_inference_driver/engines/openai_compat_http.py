@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import os
 import re
 from collections.abc import AsyncGenerator, Callable
@@ -340,6 +341,25 @@ TOOLS_REASK_SECONDS = 600.0
 _TOOLS_ASK_TIMEOUT = httpx.Timeout(60.0, connect=5.0)
 
 
+def parse_loras(value: object) -> list[tuple[float, str]]:
+    """`imageLoras` as `(weight, path)` pairs, in order. An entry is its weight
+    and the file, separated by the first space; one that does not parse is
+    left out and logged, never guessed at."""
+    out: list[tuple[float, str]] = []
+    if not isinstance(value, list):
+        return out
+    for entry in value:
+        weight, _, path = str(entry).strip().partition(" ")
+        try:
+            number = float(weight)
+        except ValueError:
+            log.warning("imageLoras entry %r is not `<weight> <file>`; left out", entry)
+            continue
+        if path.strip() and math.isfinite(number):
+            out.append((number, path.strip()))
+    return out
+
+
 class OpenAiCompatibleHttpEngine:
     """OpenAI-compatible HTTP engine. Provider-agnostic."""
 
@@ -371,6 +391,8 @@ class OpenAiCompatibleHttpEngine:
         catalogue_path: Path | None = None,
         provider: str | None = None,
         slot_pinning: bool = False,
+        image_model: bool = False,
+        image_loras: list[tuple[float, str]] | None = None,
     ) -> None:
         resolved_key = api_key or os.environ.get("OPENAI_API_KEY")
         if auth_required and not resolved_key:
@@ -386,6 +408,10 @@ class OpenAiCompatibleHttpEngine:
         self._timeout_seconds = timeout_seconds
         self._stall_seconds = stall_seconds
         self._slot_pinning = slot_pinning
+        #: Row 67a: the backend is stable-diffusion.cpp's `sd-server`, which
+        #: makes images and nothing else, with this LoRA stack on every image.
+        self.image_model = image_model
+        self.image_loras = list(image_loras or [])
         self._pins: SlotPins | None = None
         self._pins_read = False
         self._fixed_temperature_pattern = fixed_temperature_pattern
@@ -510,6 +536,33 @@ class OpenAiCompatibleHttpEngine:
                 showWhen=show_when,
             ),
             ConfigField(
+                key="imageModel",
+                label="Makes images",
+                description=(
+                    "The backend is stable-diffusion.cpp, which makes images and nothing "
+                    "else; the agent sets it for an image model's runtime."
+                ),
+                category="adapter",
+                valueType=ConfigValueType.boolean,
+                default=False,
+                requiresRestart=True,
+                showWhen=show_when,
+            ),
+            ConfigField(
+                key="imageLoras",
+                label="LoRAs on every image",
+                description=(
+                    "The LoRAs added to every image, in order, each written as its weight "
+                    "and the file (`0.8 /models/ink.safetensors`); the agent sets them from "
+                    "the model's settings profile."
+                ),
+                category="adapter",
+                valueType=ConfigValueType.string_list,
+                default=[],
+                requiresRestart=True,
+                showWhen=show_when,
+            ),
+            ConfigField(
                 key="catalogueInclude",
                 label="Models to use",
                 description=(
@@ -611,6 +664,8 @@ class OpenAiCompatibleHttpEngine:
             catalogue_path=catalogue_path,
             provider=provider,
             slot_pinning=get("slotPinning") is True,
+            image_model=get("imageModel") is True,
+            image_loras=parse_loras(get("imageLoras")),
         )
 
     # -- which model a request is for (P1) ---------------------------------

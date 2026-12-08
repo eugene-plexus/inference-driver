@@ -47,7 +47,9 @@ def _prepare(request: Request, body: ImageRequest) -> tuple[Any, list[bytes], by
     enforce(engine, body.localOnly)
     kind_label = getattr(engine.backend_kind, "value", str(engine.backend_kind))
     makes = getattr(engine, "image", None) is not None and (
-        entry is not None and "image" in entry.surfaces
+        (entry is not None and "image" in entry.surfaces)
+        # Row 67a: a single-model driver whose backend makes images (sd.cpp).
+        or (entry is None and getattr(engine, "image_model", False) is True)
     )
     if not makes:
         raise _refused(
