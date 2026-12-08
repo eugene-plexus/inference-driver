@@ -18,11 +18,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ._generated.models import BackendKind, ConfigField
+from .engines.agy_cli import AgyCliEngine
 from .engines.claude_code_cli import ClaudeCodeCliEngine
 from .engines.codex_cli import CodexCliEngine
 from .engines.elevenlabs_http import ElevenLabsHttpEngine
 from .engines.gemini_api import DEFAULT_BASE_URL as GEMINI_BASE_URL
 from .engines.gemini_api import GeminiApiEngine
+from .engines.gemini_cli import GeminiCliEngine
 from .engines.openai_compat_http import (
     OPENAI_FIXED_TEMPERATURE_PATTERN,
     OpenAiCompatibleHttpEngine,
@@ -161,6 +163,16 @@ PROVIDERS: dict[str, Provider] = {
         key="chatgpt_subscription",
         label="ChatGPT (subscription via Codex CLI)",
         engine_class=CodexCliEngine,
+    ),
+    "antigravity_subscription": Provider(
+        key="antigravity_subscription",
+        label="Antigravity (subscription via agy CLI)",
+        engine_class=AgyCliEngine,
+    ),
+    "gemini_cli_subscription": Provider(
+        key="gemini_cli_subscription",
+        label="Gemini (subscription via Gemini CLI)",
+        engine_class=GeminiCliEngine,
     ),
     "openai": Provider(
         key="openai",

@@ -288,6 +288,7 @@ async def _spawn_cli(
     *,
     stdin_input: bytes | None,
     drop_env: Collection[str],
+    cwd: str | None = None,
 ) -> tuple[asyncio.subprocess.Process, int | None]:
     """Spawn a CLI subprocess in its own process tree so cancel/timeout kills
     grandchildren too (Windows Job Object with KILL_ON_JOB_CLOSE; POSIX new
@@ -302,6 +303,7 @@ async def _spawn_cli(
         stdin=asyncio.subprocess.PIPE if stdin_input is not None else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        cwd=cwd,
         env=_utf8_subprocess_env(drop_env),
         **spawn_kwargs,
     )
@@ -315,6 +317,7 @@ async def stream_cli_lines(
     timeout_seconds: float,
     stdin_input: bytes | None = None,
     drop_env: Collection[str] = (),
+    cwd: str | None = None,
 ) -> AsyncGenerator[str, None]:
     """Run argv and yield its stdout a line at a time, as it arrives.
 
@@ -348,7 +351,7 @@ async def stream_cli_lines(
         raise CliError(f"binary {binary!r} not found on PATH")
     argv = [resolved, *argv[1:]]
 
-    proc, job = await _spawn_cli(argv, stdin_input=stdin_input, drop_env=drop_env)
+    proc, job = await _spawn_cli(argv, stdin_input=stdin_input, drop_env=drop_env, cwd=cwd)
     assert proc.stdout is not None
 
     async def _drain_stderr() -> bytes:
@@ -437,6 +440,7 @@ async def run_cli(
     timeout_seconds: float,
     stdin_input: bytes | None = None,
     drop_env: Collection[str] = (),
+    cwd: str | None = None,
 ) -> CliResult:
     """Run argv as a subprocess. Returns stdout/stderr/returncode + elapsed time.
 
@@ -460,7 +464,7 @@ async def run_cli(
     argv = [resolved, *argv[1:]]
 
     start = time.perf_counter()
-    proc, job = await _spawn_cli(argv, stdin_input=stdin_input, drop_env=drop_env)
+    proc, job = await _spawn_cli(argv, stdin_input=stdin_input, drop_env=drop_env, cwd=cwd)
     try:
         stdout, stderr = await asyncio.wait_for(
             proc.communicate(input=stdin_input),

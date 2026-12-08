@@ -37,11 +37,13 @@ from ._generated.models import (
     ConfigUpdateResult,
     ConfigValueType,
 )
+from .engines.agy_cli import AgyCliEngine
 from .engines.base import DEFAULT_REQUEST_TIMEOUT_SECONDS
 from .engines.claude_code_cli import ClaudeCodeCliEngine
 from .engines.codex_cli import CodexCliEngine
 from .engines.elevenlabs_http import ElevenLabsHttpEngine
 from .engines.gemini_api import GeminiApiEngine
+from .engines.gemini_cli import GeminiCliEngine
 from .engines.openai_compat_http import OpenAiCompatibleHttpEngine
 from .engines.systemone_http import SystemOneHttpEngine
 from .providers import PROVIDERS, collect_extra_field_specs, providers_using
@@ -266,6 +268,8 @@ def _build_fields() -> list[ConfigField]:
     for engine_cls in (
         ClaudeCodeCliEngine,
         CodexCliEngine,
+        AgyCliEngine,
+        GeminiCliEngine,
         OpenAiCompatibleHttpEngine,
         SystemOneHttpEngine,
         ElevenLabsHttpEngine,
@@ -308,7 +312,13 @@ def _read_by() -> dict[str, list[str] | None]:
     no_upstream_name = [
         p for p in everything_but_speech if p not in providers_using(GeminiApiEngine)
     ]
-    thinks = _providers(ClaudeCodeCliEngine, CodexCliEngine, OpenAiCompatibleHttpEngine)
+    thinks = _providers(
+        ClaudeCodeCliEngine,
+        CodexCliEngine,
+        AgyCliEngine,
+        GeminiCliEngine,
+        OpenAiCompatibleHttpEngine,
+    )
     return {
         "baseUrl": http,
         "runtimeName": follows_runtimes,
