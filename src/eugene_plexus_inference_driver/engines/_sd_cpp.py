@@ -13,11 +13,14 @@ whose backend is `sd-server` (`imageModel`). Read off sd-server at
   same fields from a `<sd_cpp_extra_args>{json}</sd_cpp_extra_args>` tag
   at the end of the prompt.
 * **A LoRA is opened by its path only on the OpenAI-shaped route.** The
-  native route looks a LoRA up in what it scanned of `--lora-model-dir`
-  (or a `loras` folder in a `--model-dir`), which here is an empty folder
-  of the runtime's own: the Library is the only home of model files. So a
-  request with a LoRA stack goes to the OpenAI-shaped route, with no
-  progress or previews, and every other request to the native route.
+  native route looks a LoRA up by name in what it scanned of `loras`
+  folders in its model roots, not by path. So a request with a LoRA stack
+  goes to the OpenAI-shaped route, with no progress or previews, and every
+  other request to the native route.
+* **sd-server reads a file only inside its model roots** (row 67a-4): the
+  agent gives it each Library folder this node knew at the start, the
+  same folders as `imageLibraryFolders`. A LoRA in a folder learnt later is
+  refused ("file model read denied") until the model starts again.
 * **The tag is parsed with `std::regex("<sd_cpp_extra_args>(.*?)</...>")`**,
   so the JSON must be one line, must not contain the closing tag, and is
   kept short: a recursive regex over a long match can overflow the stack.
@@ -502,6 +505,13 @@ async def _tagged(
     except httpx.HTTPError as e:
         raise CliError(f"stable-diffusion.cpp image request failed: {e!r}") from e
     if response.status_code >= 400:
+        if "read denied" in response.text:
+            raise CliError(
+                f"stable-diffusion.cpp may not read a LoRA of this request "
+                f"({_redact(response.text[:300])}): it reads only the Library folders this "
+                "machine knew when the model started. Start the model again.",
+                upstream_status=response.status_code,
+            )
         raise _failed(response, "an image request")
     try:
         return images_response_from(

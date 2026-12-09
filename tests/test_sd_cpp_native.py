@@ -468,3 +468,30 @@ def test_a_link_out_of_the_library_folder_is_refused(tmp_path: Path) -> None:
     assert _sd_cpp.open_lora(
         f"{library}/loras/ink.safetensors", [(library, str(folder))], "local.loras[0]"
     ) == os.path.realpath(folder / "loras" / "ink.safetensors")
+
+
+@respx.mock
+def test_a_lora_sd_server_may_not_read_says_to_start_the_model_again(tmp_path: Path) -> None:
+    """Row 67a-4: sd-server reads a LoRA only in the folders it was started
+    with. One it refuses ("file model read denied") is in a Library folder
+    this node learnt after the start, so the answer says to start it again."""
+    folder, library = _library(tmp_path)
+    respx.get(f"{SD}/sdcpp/v1/capabilities").mock(
+        return_value=httpx.Response(200, json=CAPABILITIES)
+    )
+    real = os.path.realpath(folder / "loras" / "ink.safetensors")
+    respx.post(f"{SD}/v1/images/generations").mock(
+        return_value=httpx.Response(500, json={"error": f"file model read denied for '{real}'"})
+    )
+    with _client(tmp_path, imageLibraryFolders=[f"{library}\t{folder}"]) as client:
+        response = client.post(
+            "/v1/image",
+            json={
+                "model": "sd-turbo",
+                "prompt": "a lighthouse",
+                "local": {"loras": [{"path": f"{library}/loras/ink.safetensors"}]},
+            },
+        )
+    assert response.status_code == 502, response.text
+    assert "read denied" in response.text
+    assert "Start the model again" in response.text
