@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 
-from .._generated.models import ImagePartial, ImageRequest, ImageResponse, Problem
+from .._generated.models import ImagePartial, ImageProgress, ImageRequest, ImageResponse, Problem
 from ..disconnect import ClientGone, serve_while_connected
 from ..engines._subprocess import CliError
 from ..failures import request_id
@@ -99,14 +99,17 @@ async def image(request: Request, body: ImageRequest) -> ImageResponse:
         request_id.reset(token)
 
 
-def _frame(item: ImagePartial | ImageResponse) -> str:
-    event = "partial" if isinstance(item, ImagePartial) else "done"
+def _frame(item: ImagePartial | ImageProgress | ImageResponse) -> str:
+    if isinstance(item, ImageProgress):
+        event = "progress"
+    else:
+        event = "partial" if isinstance(item, ImagePartial) else "done"
     return f"event: {event}\ndata: {item.model_dump_json(exclude_none=True)}\n\n"
 
 
 @router.post("/v1/image/stream")
 async def image_stream(request: Request, body: ImageRequest) -> StreamingResponse:
-    """`partial` events, then `done`, or `error`.
+    """`partial` (and `progress`) events, then `done`, or `error`.
 
     **The first event is awaited before the 200 is committed**, as
     `/v1/generate/stream` does, so every failure that can be a status code

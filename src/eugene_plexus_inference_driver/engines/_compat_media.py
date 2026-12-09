@@ -6,6 +6,7 @@ Internal module composed by `engines/openai_compat_http.py`.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import time
 from collections.abc import AsyncGenerator
@@ -15,8 +16,8 @@ from urllib.parse import quote
 import httpx
 
 from .._generated.models import (
-    ImageCapabilities,
     ImagePartial,
+    ImageProgress,
     ImageRequest,
     ImageResponse,
     SpeakRequest,
@@ -40,6 +41,7 @@ from ..speech import (
 from ..transcription import TranscriptionRefusal, response_from
 from ..videos_out import VideoRefusal
 from ..videos_out import job_from as video_job_from
+from . import _sd_cpp
 from ._catalogue import _LIST_TIMEOUT
 from ._compat_payload import _redact, _Target, _timed_out
 from ._subprocess import CliError
@@ -193,34 +195,8 @@ async def transcribe(
 # --------------------------------------------------------------------------- #
 
 
-#: Row 67a: what stable-diffusion.cpp's `sd-server` takes on its OpenAI-shaped
-#: route (`routes_openai.cpp`, master-1206-baf0da0): a prompt, `n`, `size` as
-#: `WxH`, `output_format` and `output_compression`. One image job at a time,
-#: no partial renders, no mask; edits wait for the model's recipe (67a-3).
-SD_CPP_IMAGE_CAPABILITIES = ImageCapabilities(
-    streaming=False,
-    minReferences=0,
-    maxReferences=0,
-    mask=False,
-    qualities=[],
-    backgrounds=[],
-    outputFormats=["png", "jpeg", "webp"],
-    sizeMultiple=8,
-)
-_SD_CPP_FIELDS = frozenset({"n", "size", "output_format", "output_compression"})
-#: The prompt tag `sd-server` reads settings from, file paths included, with
-#: no resolver (`<sd_cpp_extra_args>{json}</sd_cpp_extra_args>`). Only the
-#: driver writes it, for the runtime's own LoRA stack.
-EXTRA_ARGS_TAG = "<sd_cpp_extra_args>"
-
-
-def with_loras(prompt: str, loras: list[tuple[float, str]]) -> str:
-    """`prompt` with the runtime's LoRA stack for stable-diffusion.cpp, in
-    order, each with its weight; the prompt alone when there is none."""
-    if not loras:
-        return prompt
-    stack = [{"path": path, "multiplier": weight} for weight, path in loras]
-    return f"{prompt}<sd_cpp_extra_args>{json.dumps({'lora': stack})}</sd_cpp_extra_args>"
+#: Row 67a: what an image companion lists when sd-server cannot be asked yet.
+SD_CPP_IMAGE_CAPABILITIES = _sd_cpp.FALLBACK_CAPABILITIES
 
 
 def image_target(
@@ -232,27 +208,22 @@ def image_target(
         raise ImageOutRefusal(
             f"{target.id!r} does not make images; choose a model with the image surface"
         )
+    if engine.image_model:
+        # Row 67a-3: what the loaded model takes is the engine's to say, and
+        # is checked against it (`_sd_cpp.check`) before anything is sent.
+        return target
+    if request.local is not None:
+        raise ImageOutRefusal(
+            f"local: {target.id!r} is not on a local image engine, so it takes none of "
+            "x_eugene_plexus.image. Send the request without it."
+        )
     caps = target.entry.capabilities.image if target.entry and target.entry.capabilities else None
-    if caps is None and engine.image_model:
-        caps = SD_CPP_IMAGE_CAPABILITIES
     if mask is not None and caps is not None and not caps.mask:
         raise ImageOutRefusal(
             f"mask: {target.id!r} does not honour a mask (only OpenAI's own API does), so "
             "the edit would change the whole image. Send it without mask, or to an OpenAI "
             "account's image model."
         )
-    if engine.image_model:
-        if request.references:
-            raise ImageOutRefusal(
-                f"image: {target.id!r} makes images from a prompt here and does not edit them "
-                "yet. Send the prompt alone to /v1/images/generations."
-            )
-        if EXTRA_ARGS_TAG in request.prompt.lower():
-            raise ImageOutRefusal(
-                "prompt: it carries <sd_cpp_extra_args>, which hands stable-diffusion.cpp "
-                "settings and file paths directly. Remove it; LoRAs come from the model's "
-                "settings profile."
-            )
     return target
 
 
@@ -282,13 +253,6 @@ def image_request(
         settings.append(("stream", True))
         settings.append(("partial_images", request.partialImages))
     chosen = {key: value for key, value in settings if value is not None}
-    if engine.image_model:
-        # Row 67a: stable-diffusion.cpp reads only these; the rest would be
-        # dropped without a word, and the listing says it takes none of them.
-        chosen = {k: v for k, v in chosen.items() if k in _SD_CPP_FIELDS}
-        prompt = with_loras(request.prompt, engine.image_loras)
-        body: dict[str, Any] = {"model": target.upstream, "prompt": prompt, **chosen}
-        return "/v1/images/generations", {"json": body}
     dall_e = target.upstream.lower().startswith("dall-e-")
     if engine._dialect.catalogue == "openrouter" or not request.references:
         payload: dict[str, Any] = {"model": target.upstream, "prompt": request.prompt, **chosen}
@@ -334,6 +298,15 @@ async def image(
     """Images made or edited, answered as base64 with the media type their bytes carry."""
     started = time.perf_counter()
     target = engine._image_target(request, mask)
+    if engine.image_model:
+        # Row 67a-3: stable-diffusion.cpp, by whichever of its routes can carry it.
+        async with contextlib.aclosing(
+            _sd_cpp.run(engine, target, request, uploads, mask, stream=False)
+        ) as items:
+            async for item in items:
+                if isinstance(item, ImageResponse):
+                    return item
+        raise CliError("stable-diffusion.cpp ended the image job with no image")
     path, sending = engine._image_request(target, request, uploads, mask, stream=False)
     client = engine._client()
     try:
@@ -373,13 +346,20 @@ async def image_stream(
     request: ImageRequest,
     uploads: list[bytes],
     mask: bytes | None,
-) -> AsyncGenerator[ImagePartial | ImageResponse, None]:
-    """Partial renders as they arrive, then the final `ImageResponse`."""
+) -> AsyncGenerator[ImagePartial | ImageProgress | ImageResponse, None]:
+    """Partial renders (and, from stable-diffusion.cpp, progress) as they
+    arrive, then the final `ImageResponse`."""
     started = time.perf_counter()
     target = engine._image_target(request, mask)
+    if engine.image_model:
+        # Row 67a-3: a native job's progress and previews, then the image.
+        async with contextlib.aclosing(
+            _sd_cpp.run(engine, target, request, uploads, mask, stream=True)
+        ) as items:
+            async for item in items:
+                yield item
+        return
     caps = target.entry.capabilities.image if target.entry and target.entry.capabilities else None
-    if caps is None and engine.image_model:
-        caps = SD_CPP_IMAGE_CAPABILITIES
     if caps is not None and not caps.streaming:
         raise ImageOutRefusal(f"stream: {target.id!r} does not stream partial images")
     path, sending = engine._image_request(target, request, uploads, mask, stream=True)

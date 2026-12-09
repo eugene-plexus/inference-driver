@@ -134,8 +134,10 @@ async def _single_model(engine: Any) -> list[DriverModel]:
         # Row 67a: stable-diffusion.cpp makes images and nothing else, which the
         # agent said (`imageModel`); probing it for chat or embeddings would ask
         # a question whose answer is already known.
-        from ..engines._compat_media import SD_CPP_IMAGE_CAPABILITIES
+        # Row 67a-3: what the loaded model takes, read from the engine.
+        from ..engines import _sd_cpp
 
+        caps = await _sd_cpp.capabilities(engine)
         return [
             DriverModel(
                 id=model_id,
@@ -147,7 +149,7 @@ async def _single_model(engine: Any) -> list[DriverModel]:
                     audioInput=False,
                     fileInput=False,
                     audioOutput=False,
-                    image=SD_CPP_IMAGE_CAPABILITIES,
+                    image=caps.image,
                 ),
             )
         ]

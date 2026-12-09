@@ -52,6 +52,7 @@ from .._generated.models import (
     GenerateRequest,
     GenerateResponse,
     ImagePartial,
+    ImageProgress,
     ImageRequest,
     ImageResponse,
     Message,
@@ -81,6 +82,7 @@ from . import (
     _compat_media,
     _compat_payload,
     _compat_stream,
+    _sd_cpp,
     dialects,
 )
 from ._catalogue import Catalogue, EngineDefaults
@@ -393,6 +395,7 @@ class OpenAiCompatibleHttpEngine:
         slot_pinning: bool = False,
         image_model: bool = False,
         image_loras: list[tuple[float, str]] | None = None,
+        image_library_folders: list[tuple[str, str]] | None = None,
     ) -> None:
         resolved_key = api_key or os.environ.get("OPENAI_API_KEY")
         if auth_required and not resolved_key:
@@ -412,6 +415,10 @@ class OpenAiCompatibleHttpEngine:
         #: makes images and nothing else, with this LoRA stack on every image.
         self.image_model = image_model
         self.image_loras = list(image_loras or [])
+        #: Row 67a-3: each Library folder as the Library spells it and as this
+        #: node opens it, so a request's LoRA (a Library path) can be opened.
+        self.image_library_folders = list(image_library_folders or [])
+        self._sd_caps: Any = None
         self._pins: SlotPins | None = None
         self._pins_read = False
         self._fixed_temperature_pattern = fixed_temperature_pattern
@@ -563,6 +570,20 @@ class OpenAiCompatibleHttpEngine:
                 showWhen=show_when,
             ),
             ConfigField(
+                key="imageLibraryFolders",
+                label="Library folders on this machine",
+                description=(
+                    "Where this machine opens each Library folder: the folder as the "
+                    "Library names it, a tab, and the path here. A LoRA named in a request "
+                    "must lie in one of them; the agent sets them."
+                ),
+                category="adapter",
+                valueType=ConfigValueType.string_list,
+                default=[],
+                requiresRestart=True,
+                showWhen=show_when,
+            ),
+            ConfigField(
                 key="catalogueInclude",
                 label="Models to use",
                 description=(
@@ -666,6 +687,7 @@ class OpenAiCompatibleHttpEngine:
             slot_pinning=get("slotPinning") is True,
             image_model=get("imageModel") is True,
             image_loras=parse_loras(get("imageLoras")),
+            image_library_folders=_sd_cpp.parse_folders(get("imageLibraryFolders")),
         )
 
     # -- which model a request is for (P1) ---------------------------------
@@ -1222,7 +1244,7 @@ class OpenAiCompatibleHttpEngine:
 
     async def image_stream(
         self, request: ImageRequest, uploads: list[bytes], mask: bytes | None
-    ) -> AsyncGenerator[ImagePartial | ImageResponse, None]:
+    ) -> AsyncGenerator[ImagePartial | ImageProgress | ImageResponse, None]:
         async with contextlib.aclosing(
             _compat_media.image_stream(self, request, uploads, mask)
         ) as items:

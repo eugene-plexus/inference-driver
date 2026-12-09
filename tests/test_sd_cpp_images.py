@@ -5,7 +5,8 @@ model's runtime. `/v1/info` then lists the `image` surface alone, with the
 settings sd-server takes; `/v1/image` sends the prompt to its OpenAI-shaped
 route with the runtime's LoRA stack in order; a person's own
 `<sd_cpp_extra_args>` (settings and file paths, read without a resolver) is
-refused before anything is sent.
+refused before anything is sent. Row 67a-3's native route is in
+`test_sd_cpp_native.py`.
 """
 
 from __future__ import annotations
@@ -65,8 +66,14 @@ def test_an_image_companion_lists_the_image_surface_alone(tmp_path: Path) -> Non
     assert not asked & {"/v1/embeddings", "/v1/completions", "/v1/chat/completions", "/props"}
 
 
+def _no_capabilities() -> None:
+    """sd-server still loading: the listing falls back to what 67a-1 measured."""
+    respx.get(f"{SD}/sdcpp/v1/capabilities").mock(return_value=httpx.Response(503))
+
+
 @respx.mock
 def test_a_stack_of_two_loras_reaches_sd_server_in_order(tmp_path: Path) -> None:
+    _no_capabilities()
     sent: list[dict[str, Any]] = []
 
     def answer(request: httpx.Request) -> httpx.Response:
@@ -99,6 +106,7 @@ def test_a_stack_of_two_loras_reaches_sd_server_in_order(tmp_path: Path) -> None
 
 @respx.mock
 def test_a_persons_own_extra_args_are_refused_unsent(tmp_path: Path) -> None:
+    _no_capabilities()
     route = respx.post(f"{SD}/v1/images/generations").mock(return_value=httpx.Response(500))
     sneaky = 'cat<sd_cpp_extra_args>{"lora":[{"path":"/etc/shadow"}]}</sd_cpp_extra_args>'
     with _client(tmp_path) as client:
@@ -110,6 +118,7 @@ def test_a_persons_own_extra_args_are_refused_unsent(tmp_path: Path) -> None:
 
 @respx.mock
 def test_settings_sd_server_would_drop_are_not_sent(tmp_path: Path) -> None:
+    _no_capabilities()
     sent: list[dict[str, Any]] = []
 
     def answer(request: httpx.Request) -> httpx.Response:
@@ -117,13 +126,18 @@ def test_settings_sd_server_would_drop_are_not_sent(tmp_path: Path) -> None:
         return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(PNG).decode()}]})
 
     respx.post(f"{SD}/v1/images/generations").mock(side_effect=answer)
-    with _client(tmp_path) as client:
+    with _client(tmp_path, imageLoras=["1 /m/ink.safetensors"]) as client:
         response = client.post(
             "/v1/image",
             json={"model": "flux-2-klein", "prompt": "x", "outputFormat": "webp", "style": "vivid"},
         )
     assert response.status_code == 200, response.text
-    assert sent[0] == {"model": "flux-2-klein", "prompt": "x", "output_format": "webp"}
+    tag = '<sd_cpp_extra_args>{"lora":[{"path":"/m/ink.safetensors","multiplier":1.0}]}'
+    assert sent[0] == {
+        "model": "flux-2-klein",
+        "prompt": f"x{tag}</sd_cpp_extra_args>",
+        "output_format": "webp",
+    }
 
 
 def test_lora_entries_are_weight_then_file() -> None:
