@@ -7,10 +7,12 @@ request for that id alone:
 
 * **llama-server** is started with `--lora <path>` for each, in order, and
   `--lora-init-without-apply`, and lists them on `GET /lora-adapters` as
-  `[{id, path, scale}]`. A request carries `lora: [{id, scale: 1}]` for its
-  adapter; a request for the base model carries `lora: []`, which sets every
-  adapter to 0 for that request, so the base model's own traffic never gets
-  an adapter, whatever the engine's global scales were set to.
+  `[{id, path, scale}]`. Every request names every adapter the engine
+  lists, with its scale: 1 for the adapter asked for and 0 for each other
+  one, so the base model's own traffic never gets an adapter. A shorter list
+  is not enough: llama-server keeps its own scale for an adapter a request
+  leaves out, and the release the agent installs lists (and applies) 1.0
+  even under `--lora-init-without-apply`; `lora: []` gets every adapter.
 * **vLLM** is started with `--lora-modules <name>=<path>` and serves each
   adapter under its name (`GET /v1/models`). A request names it as `model`.
 
@@ -72,6 +74,8 @@ class AdapterState:
     ids: dict[str, int] = field(default_factory=dict)
     #: The declared adapters the engine holds.
     held: list[str] = field(default_factory=list)
+    #: Every id llama-server lists, declared or not, in its order.
+    every: list[int] = field(default_factory=list)
     read_at: float = 0.0
 
 
@@ -129,20 +133,24 @@ def _llama_state(engine: OpenAiCompatibleHttpEngine, listed: list[Any], now: flo
     ids: dict[str, int] = {}
     by_path: dict[str, int] = {}
     by_name: dict[str, int] = {}
+    every: list[int] = []
     for item in listed:
         if not isinstance(item, dict):
             continue
         ident, path = item.get("id"), item.get("path")
-        if isinstance(ident, int) and not isinstance(ident, bool) and isinstance(path, str):
-            by_path.setdefault(path, ident)
-            by_name.setdefault(_last_part(path), ident)
+        if isinstance(ident, int) and not isinstance(ident, bool):
+            if ident not in every:
+                every.append(ident)
+            if isinstance(path, str):
+                by_path.setdefault(path, ident)
+                by_name.setdefault(_last_part(path), ident)
     for name, path in engine.adapters.items():
         found = by_path.get(path)
         if found is None:
             found = by_name.get(_last_part(path))
         if found is not None:
             ids[name] = found
-    return AdapterState(mode=LLAMA, ids=ids, held=list(ids), read_at=now)
+    return AdapterState(mode=LLAMA, ids=ids, held=list(ids), every=every, read_at=now)
 
 
 async def models(engine: OpenAiCompatibleHttpEngine, base: DriverModel) -> list[DriverModel]:
@@ -177,10 +185,12 @@ async def apply(
     if not engine.adapters:
         return
     state = await read(engine)
-    if adapter is not None and (state is None or adapter not in state.held):
+    if state is None or (adapter is not None and adapter not in state.held):
         state = await read(engine, force=True)
     if state is None:
         if adapter is None:
+            # Nothing to name: an engine that does not answer this read will
+            # not answer the request either, and its failure is the cause.
             return
         raise CliError(
             f"The engine did not say which adapters it holds, so {adapter} was not applied. "
@@ -197,4 +207,7 @@ async def apply(
             payload["model"] = adapter
         return
     payload["model"] = engine._upstream_model_id or payload.get("model")
-    payload["lora"] = [] if adapter is None else [{"id": state.ids[adapter], "scale": 1.0}]
+    chosen = state.ids.get(adapter) if adapter is not None else None
+    payload["lora"] = [
+        {"id": ident, "scale": 1.0 if ident == chosen else 0.0} for ident in state.every
+    ]

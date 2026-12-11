@@ -27,6 +27,8 @@ from eugene_plexus_inference_driver.routes.info import _single_model
 BASE = "http://127.0.0.1:9"
 POET = "D:/m/loras/poet.gguf"
 PIRATE = "D:/m/loras/pirate.gguf"
+#: One the engine loaded that no adapter entry names (a `--lora` in extra arguments).
+OTHER = "D:/m/loras/other.gguf"
 
 _ANSWER = {
     "choices": [
@@ -58,7 +60,10 @@ def _request(model: str | None) -> GenerateRequest:
 def _llama_lists(*paths: str) -> None:
     respx.get(f"{BASE}/lora-adapters").mock(
         return_value=httpx.Response(
-            200, json=[{"id": i, "path": p, "scale": 0.0} for i, p in enumerate(paths)]
+            # The managed build lists 1.0 even under `--lora-init-without-apply`, and
+            # applies it to a request that does not name every adapter (row 61).
+            200,
+            json=[{"id": i, "path": p, "scale": 1.0} for i, p in enumerate(paths)],
         )
     )
 
@@ -67,7 +72,7 @@ def _llama_lists(*paths: str) -> None:
 async def test_the_request_names_its_adapter() -> None:
     """llama-server: the adapter by the id `/lora-adapters` gave it, at full
     strength, and every other adapter at 0."""
-    _llama_lists(POET, PIRATE)
+    _llama_lists(POET, PIRATE, OTHER)
     chat = respx.post(f"{BASE}/v1/chat/completions").mock(
         return_value=httpx.Response(200, json=_ANSWER)
     )
@@ -76,7 +81,11 @@ async def test_the_request_names_its_adapter() -> None:
     answer = await engine.generate(_request("tiny:pirate"))
 
     sent = json.loads(chat.calls[0].request.content)
-    assert sent["lora"] == [{"id": 1, "scale": 1.0}]
+    assert sent["lora"] == [
+        {"id": 0, "scale": 0.0},
+        {"id": 1, "scale": 1.0},
+        {"id": 2, "scale": 0.0},
+    ]
     assert answer.modelId == "tiny:pirate"
 
 
@@ -84,12 +93,17 @@ async def test_the_request_names_its_adapter() -> None:
 async def test_the_base_model_gets_no_adapter() -> None:
     """Never silently applied to the base model's own traffic: every adapter
     is named at scale 0, whatever the engine's global scales are."""
-    _llama_lists(POET, PIRATE)
+    _llama_lists(POET, PIRATE, OTHER)
     chat = respx.post(f"{BASE}/v1/chat/completions").mock(
         return_value=httpx.Response(200, json=_ANSWER)
     )
     await _engine().generate(_request("tiny"))
-    assert json.loads(chat.calls[0].request.content)["lora"] == []
+    # An empty list keeps the engine's own scales, which apply the adapter.
+    assert json.loads(chat.calls[0].request.content)["lora"] == [
+        {"id": 0, "scale": 0.0},
+        {"id": 1, "scale": 0.0},
+        {"id": 2, "scale": 0.0},
+    ]
 
 
 @respx.mock
