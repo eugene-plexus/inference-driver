@@ -47,6 +47,7 @@ from ..raw_completion import (
 )
 from ..raw_completion import finish as raw_finish
 from ..raw_completion import usage as raw_usage
+from . import _compat_adapters
 from ._compat_payload import (
     _FINISH_REASON_MAP,
     COMPAT_LOGGER_NAME,
@@ -161,6 +162,7 @@ async def generate_chat(
     payload = _sanitize_upstream_payload(
         engine._payload_for(request, target, forced), upstream_model=target.upstream
     )
+    await _compat_adapters.apply(engine, target.adapter, payload)
     if slot is not None:
         payload["id_slot"] = slot
     hint = _attachment_hint(attachment_kinds(request.messages))
@@ -289,6 +291,7 @@ async def stream_chat(
     payload = _sanitize_upstream_payload(
         engine._payload_for(request, target, forced), upstream_model=target.upstream
     )
+    await _compat_adapters.apply(engine, target.adapter, payload)
     if slot is not None:
         payload["id_slot"] = slot
     held: list[str] = []
@@ -632,6 +635,7 @@ async def complete_raw(
     started = time.perf_counter()
     target = engine.resolve_model(request.model)
     path, payload, kind = await engine._completion_route(request, target, stream=False, slot=slot)
+    await _compat_adapters.apply(engine, target.adapter, payload)
     try:
         response = await engine._client().post(
             path,
@@ -677,6 +681,7 @@ async def complete_raw_stream(
     started = time.perf_counter()
     target = engine.resolve_model(request.model)
     path, payload, kind = await engine._completion_route(request, target, stream=True, slot=slot)
+    await _compat_adapters.apply(engine, target.adapter, payload)
     parts: list[str] = []
     reason = FinishReason.stop
     used: Usage | None = None

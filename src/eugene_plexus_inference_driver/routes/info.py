@@ -204,35 +204,40 @@ async def _single_model(engine: Any) -> list[DriverModel]:
     # gateway names it before a stream opens. Chat only; an absent hook is none.
     gaps = getattr(engine, "settings_not_honoured", None)
     not_honoured = gaps() if gaps is not None and "chat" in surfaces else []
-    return [
-        DriverModel(
-            id=model_id,
-            upstreamId=upstream if upstream and upstream != model_id else None,
-            surfaces=surfaces,
-            capabilities=Capabilities(
-                supportedSettings=list(getattr(engine, "supported_settings", [])),
-                settingsNotHonoured=not_honoured or None,
-                imageInput=image_input,
-                audioInput=audio_input,
-                fillInMiddle=completion[1],
-                # No local engine reads a PDF part today; an account says
-                # per model from its listing instead.
-                fileInput=False,
-                # Nor speaks (P2b).
-                audioOutput=False,
-                # Contracted since M0 and populated since M10, when there
-                # was finally something true to say: `streaming` means
-                # "emits genuinely incremental tokens", which is False for
-                # a backend that streams one whole message (codex).
-                streaming=bool(getattr(engine, "supports_streaming", False)),
-                toolCalling=bool(getattr(engine, "supports_tool_calling", False)),
-                # Probed from the backend and cached by the engine; None
-                # stays None rather than becoming a guess (step 7).
-                maxContextTokens=context_window,
-                decision=decision,
-            ),
-        )
-    ]
+    base = DriverModel(
+        id=model_id,
+        upstreamId=upstream if upstream and upstream != model_id else None,
+        surfaces=surfaces,
+        capabilities=Capabilities(
+            supportedSettings=list(getattr(engine, "supported_settings", [])),
+            settingsNotHonoured=not_honoured or None,
+            imageInput=image_input,
+            audioInput=audio_input,
+            fillInMiddle=completion[1],
+            # No local engine reads a PDF part today; an account says
+            # per model from its listing instead.
+            fileInput=False,
+            # Nor speaks (P2b).
+            audioOutput=False,
+            # Contracted since M0 and populated since M10, when there
+            # was finally something true to say: `streaming` means
+            # "emits genuinely incremental tokens", which is False for
+            # a backend that streams one whole message (codex).
+            streaming=bool(getattr(engine, "supports_streaming", False)),
+            toolCalling=bool(getattr(engine, "supports_tool_calling", False)),
+            # Probed from the backend and cached by the engine; None
+            # stays None rather than becoming a guess (step 7).
+            maxContextTokens=context_window,
+            decision=decision,
+        ),
+    )
+    # Row 61: each LoRA adapter the runtime holds, as its own model.
+    adapters: list[DriverModel] = []
+    if getattr(engine, "adapters", None):
+        from ..engines import _compat_adapters
+
+        adapters = await _bounded_probe(_compat_adapters.models(engine, base), [])
+    return [base, *adapters]
 
 
 async def _bounded_probe(probe: Awaitable[Any], fallback: Any) -> Any:

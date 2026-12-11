@@ -227,6 +227,8 @@ class _Target:
     temperature_fixed: bool
     #: The account's catalogue entry; None for a single-model driver.
     entry: DriverModel | None = None
+    #: Row 61: the runtime's LoRA adapter this request applies, by name.
+    adapter: str | None = None
 
 
 _NON_CHAT_PREFIXES = (

@@ -77,6 +77,7 @@ from .._http import client_for
 from ..failures import every, tools_refusal
 from ..slots import SlotPins
 from . import (
+    _compat_adapters,
     _compat_discovery,
     _compat_embeddings,
     _compat_media,
@@ -396,6 +397,7 @@ class OpenAiCompatibleHttpEngine:
         image_model: bool = False,
         image_loras: list[tuple[float, str]] | None = None,
         image_library_folders: list[tuple[str, str]] | None = None,
+        adapters: dict[str, str] | None = None,
     ) -> None:
         resolved_key = api_key or os.environ.get("OPENAI_API_KEY")
         if auth_required and not resolved_key:
@@ -418,6 +420,10 @@ class OpenAiCompatibleHttpEngine:
         #: Row 67a-3: each Library folder as the Library spells it and as this
         #: node opens it, so a request's LoRA (a Library path) can be opened.
         self.image_library_folders = list(image_library_folders or [])
+        #: Row 61: the runtime's LoRA adapters, `{name: file}` as the engine
+        #: loaded them; each is served as `<model id>:<name>`.
+        self.adapters = dict(adapters or {})
+        self._adapter_state: _compat_adapters.AdapterState | None = None
         self._sd_caps: Any = None
         self._pins: SlotPins | None = None
         self._pins_read = False
@@ -570,6 +576,21 @@ class OpenAiCompatibleHttpEngine:
                 showWhen=show_when,
             ),
             ConfigField(
+                key="adapters",
+                label="LoRA adapters",
+                description=(
+                    "The LoRA adapters the engine holds beside its model. Each is served "
+                    "as `<model>:<name>` and applied only to a request for it. Each entry "
+                    "is the name, a tab, and the file; the agent sets them from the "
+                    "model's settings profile."
+                ),
+                category="adapter",
+                valueType=ConfigValueType.string_list,
+                default=[],
+                requiresRestart=True,
+                showWhen=show_when,
+            ),
+            ConfigField(
                 key="imageLibraryFolders",
                 label="Library folders on this machine",
                 description=(
@@ -688,6 +709,7 @@ class OpenAiCompatibleHttpEngine:
             image_model=get("imageModel") is True,
             image_loras=parse_loras(get("imageLoras")),
             image_library_folders=_sd_cpp.parse_folders(get("imageLibraryFolders")),
+            adapters=_compat_adapters.parse_adapters(get("adapters")),
         )
 
     # -- which model a request is for (P1) ---------------------------------
@@ -930,6 +952,15 @@ class OpenAiCompatibleHttpEngine:
 
     def resolve_model(self, requested: str | None) -> _Target:
         if self.catalogue is None:
+            adapter = _compat_adapters.adapter_of(self, requested)
+            if adapter is not None:
+                # Row 61: the runtime's model with one of its adapters applied.
+                return _Target(
+                    id=f"{self._model_id}:{adapter}",
+                    upstream=self._upstream_model_id,
+                    temperature_fixed=self._temperature_is_fixed,
+                    adapter=adapter,
+                )
             resolve_single_model(self._model_id, requested)
             return _Target(
                 id=self._model_id or "",
